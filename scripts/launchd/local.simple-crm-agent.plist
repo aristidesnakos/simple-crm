@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Every morning: simple-crm's agent run (sync replies, propose next steps, email a digest).
+     A template: __HOME__ is filled in at install. See scripts/launchd/README.md. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>local.simple-crm-agent</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>__HOME__/.local/bin/simple-crm-agent</string>
+    </array>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>8</integer>
+        <key>Minute</key>
+        <integer>0</integer>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>__HOME__/Library/Logs/simple-crm-agent.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/Library/Logs/simple-crm-agent.log</string>
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>LowPriorityIO</key>
+    <true/>
+</dict>
+</plist>

@@ -25,9 +25,9 @@ npx tsx prisma/seed.ts         # optional seed — must be run this way
 
 There is no test framework in this repo — don't invent test commands. `next.config.ts` is empty boilerplate and `eslint.config.mjs` adds no custom rules beyond `eslint-config-next`, so neither is a place to look for behavior.
 
-Prisma is **v5** (`^5.22.0`) with SQLite and seven migrations (`init`, `add_status_event`, `add_kind_and_due`, `add_interaction_log`, `add_google_credential`, `add_consent_and_suppression`, `add_resend_transport`). `prisma migrate dev` refuses to run in a non-interactive shell (an agent's); the workaround used for `add_resend_transport` was `prisma migrate diff --from-schema-datasource prisma/schema.prisma --to-schema-datamodel prisma/schema.prisma --script` into a new migration folder, then `prisma migrate deploy` — and strip Prisma's update-available banner, which that command prints to stdout and so into the file. **Restart `next dev` after running a migration** — a server started earlier holds the old generated client in memory and every write with a new column 500s with `Unknown argument`, which looks like a bug in your route and is not. `prisma/dev.db` is **gitignored, not committed** (`.gitignore` excludes `*.db` and `/prisma/*.db`) — it holds real contact data, so never `git add -f` it. Same for `/prisma/contacts.local.json` and `/docs/*.csv`, which are also gitignored real data. Note `skills-lock.json` pins nine Prisma skills including `prisma-upgrade-v7` — the repo is not on v7, so don't follow v7-shaped guidance against this schema.
+Prisma is **v5** (`^5.22.0`) with SQLite and eight migrations (`init`, `add_status_event`, `add_kind_and_due`, `add_interaction_log`, `add_google_credential`, `add_consent_and_suppression`, `add_resend_transport`, `add_action`). `prisma migrate dev` refuses to run in a non-interactive shell (an agent's); the workaround used for `add_resend_transport` was `prisma migrate diff --from-schema-datasource prisma/schema.prisma --to-schema-datamodel prisma/schema.prisma --script` into a new migration folder, then `prisma migrate deploy` — and strip Prisma's update-available banner, which that command prints to stdout and so into the file. **Restart `next dev` after running a migration** — a server started earlier holds the old generated client in memory and every write with a new column 500s with `Unknown argument`, which looks like a bug in your route and is not. `prisma/dev.db` is **gitignored, not committed** (`.gitignore` excludes `*.db` and `/prisma/*.db`) — it holds real contact data, so never `git add -f` it. Same for `/prisma/contacts.local.json` and `/docs/*.csv`, which are also gitignored real data. Note `skills-lock.json` pins nine Prisma skills including `prisma-upgrade-v7` — the repo is not on v7, so don't follow v7-shaped guidance against this schema.
 
-Env vars (`.env`, see `.env.example`): `DATABASE_URL` and `AUTH_SECRET` are required. `AUTH_GOOGLE_ID`/`AUTH_GOOGLE_SECRET` gate Google sign-in and Gmail drafts; `OPENROUTER_API_KEY` (optional `OPENROUTER_MODEL`) gates `/api/compose` LLM drafting, which returns 501 without it. `CRM_SENDER_LEGAL_NAME` and `CRM_SENDER_POSTAL_ADDRESS` are **required for drafting** — `POST /api/gmail/draft` fails closed with a 500 naming the missing one, because every outreach email must carry a compliant footer (RS-01 REQ-06). `RESEND_API_KEY` gates sending for projects whose `sendVia` is `resend` (501 without it) and must be a **Full access** key — a Sending-access key can send but is refused by the reply poll. `CRM_I_KNOW_THE_API_IS_UNAUTHENTICATED=true` disables the `proxy.ts` host check (see below). Everything else works with no keys at all — but drafting is no longer in that set. See README.md for the Google Cloud OAuth setup (Gmail API + `gmail.compose` scope + `http://localhost:3000/api/auth/callback/google` redirect).
+Env vars (`.env`, see `.env.example`): `DATABASE_URL` and `AUTH_SECRET` are required. `AUTH_GOOGLE_ID`/`AUTH_GOOGLE_SECRET` gate Google sign-in and Gmail drafts; `OPENROUTER_API_KEY` (optional `OPENROUTER_MODEL`) gates `/api/compose` LLM drafting, which returns 501 without it. `CRM_SENDER_LEGAL_NAME` and `CRM_SENDER_POSTAL_ADDRESS` are **required for drafting** — `POST /api/gmail/draft` fails closed with a 500 naming the missing one, because every outreach email must carry a compliant footer (RS-01 REQ-06). `RESEND_API_KEY` gates sending for projects whose `sendVia` is `resend` (501 without it) and must be a **Full access** key — a Sending-access key can send but is refused by the reply poll. `CRM_DIGEST_TO`/`CRM_DIGEST_FROM` (optional, plus `CRM_APP_URL`) let the daily agent run email a digest — see the agent section. `CRM_I_KNOW_THE_API_IS_UNAUTHENTICATED=true` disables the `proxy.ts` host check (see below). Everything else works with no keys at all — but drafting is no longer in that set. See README.md for the Google Cloud OAuth setup (Gmail API + `gmail.compose` scope + `http://localhost:3000/api/auth/callback/google` redirect).
 
 ## Architecture
 
@@ -136,6 +136,43 @@ objection is gone because both directions are stored here.
 - Resend's API returns an invalid key as `validation_error` **401**, not `invalid_api_key`; branch
   on status for auth failures, on `name` otherwise. Free plan: 100 emails/day *including received*.
 
+### The agent (`Action`) — docs/ROADMAP.md D24
+
+The CRM proposes its own next steps; a human approves each one. **The agent never acts.**
+`lib/agent-rules.ts` is pure (no Prisma, no clock, **no LLM**): given one contact and its email
+history it returns one `Proposal` or a `Skip` reason — first email for never-contacted
+`Signed Up`/`Prospect` rows (blank body on purpose, never the brief), follow-ups on a
+7/14/21-day ladder (`FOLLOW_UP_LADDER_DAYS`) threaded under the last outbound for Resend
+businesses, then `Dormant`/`Parked` after two unanswered follow-ups. It respects a future
+`nextActionDue` (that is how Snooze works), skips suppressed rows, and goes quiet once a reply
+is newer than the last email. It sees reply *times*, never bodies (D20).
+
+`lib/agent-plan.ts` (`runPlan`, server-only) loads the data and writes **only `Action` rows** —
+called by `POST /api/agent/plan` ("Plan now") and `scripts/agent-run.ts` (the daily run), so the
+two cannot disagree. Idempotent: an unchanged proposal is kept, a stale one superseded, an
+`approved` one never touched, and a **rejected rule is not proposed again** for that account.
+For a Gmail business an executed email action is the only trace of a touch (there is no
+`Interaction` for a draft), so it counts as one; for Resend it doesn't, or every email doubles.
+
+**Execution happens in the browser**, in `components/crm/actions-view.tsx` (`/actions`, a third
+page and third state owner, nav in `TopBar`): `PATCH /api/actions/[id]` → `approved` (with the
+operator's edits) → the *existing* route (`/api/resend/send`, `/api/gmail/draft`, or the accounts
+PATCH) → `PATCH` `executed`/`failed` with its answer. That is the safety argument — every gate
+lives in those routes, so do not add a server-side executor that calls Resend directly. The
+PATCH route checks transitions (`proposed → approved|rejected|superseded`,
+`approved → executed|failed`) in a conditional `updateMany`, so races 409 rather than
+double-moving. An `approved` row with no outcome means the tab died mid-send; the page shows it
+separately and only lets the operator mark it not done.
+
+One run = sync replies → plan → one digest a day (idempotency key per date, names and rule text
+only), in `runAgent` (`lib/agent-run.ts`). Two callers: `POST /api/agent/run` (`?dryRun=1`) and
+`scripts/agent-run.ts` (`npm run agent`, `-- --dry-run`). The **daily 08:00 launchd job can't run
+a script from this repo**: macOS TCC denies launchd-started processes any access to `~/Documents`
+(exit 126, "Operation not permitted"). So `scripts/launchd/agent-run.sh` is *copied* to
+`~/.local/bin/simple-crm-agent` and only `curl`s `/api/agent/run` — the dev server must be
+running at 08:00, and the log says "nothing ran today" when it isn't. Re-copy it after editing.
+Setup in `scripts/launchd/README.md`.
+
 ### Suppression is a table, not a column — do not "simplify" it
 
 `Suppression` (`email` as primary key, `optedOutAt`, `source`, `note`) is the do-not-contact
@@ -214,7 +251,7 @@ item, and marks entries resolved.
 Both halves are gated on `process.env.NODE_ENV !== "production"`: the component renders
 children with no wrapper and no JS, and the route 404s. Wrapped sections are named
 `Crm.TopBar`, `Crm.ProjectSidebar`, `Crm.AccountList`, `Crm.AccountDetail` (all in
-`crm-app.tsx`) and `Queue.List` (`queue-view.tsx`) — the `name` prop is the only link
+`crm-app.tsx`), `Queue.List` (`queue-view.tsx`) and `Actions.List` (`actions-view.tsx`) — the `name` prop is the only link
 back to a file, so keep it matching the component. The wrapper is `display: contents`,
 so it never affects layout but also has no box of its own; capture targets its single
 child. Right-click is deliberately left alone over `input`/`textarea`/`select`/

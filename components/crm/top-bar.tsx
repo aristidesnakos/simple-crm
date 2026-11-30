@@ -21,6 +21,7 @@ import {
 const NAV = [
   { href: "/", label: "Projects" },
   { href: "/queue", label: "Queue" },
+  { href: "/actions", label: "Actions" },
 ];
 
 export function TopBar() {

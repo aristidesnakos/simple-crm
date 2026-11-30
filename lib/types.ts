@@ -110,6 +110,57 @@ export type Interaction = {
   deliveryStatus: string | null;
 };
 
+// --- The agent's proposals (docs/ROADMAP.md D24) -----------------------------------
+// Hand-mirrored from prisma/schema.prisma's Action. `payload` and `result` are JSON strings
+// in the column; GET /api/actions parses payload before it crosses to the client.
+export const ACTION_TYPES = ["send_email", "follow_up", "set_status"] as const;
+export const ACTION_STATUSES = [
+  "proposed",
+  "approved",
+  "rejected",
+  "executed",
+  "failed",
+  "superseded",
+] as const;
+// The states that still hold a contact's single open slot.
+export const OPEN_ACTION_STATUSES = ["proposed", "approved"] as const;
+
+export type ActionPayload = {
+  subject?: string;
+  body?: string;
+  inReplyTo?: string;
+  status?: string;
+};
+
+export type Action = {
+  id: string;
+  accountId: string;
+  type: string;
+  payload: ActionPayload;
+  rationale: string;
+  rule: string;
+  status: string;
+  proposedBy: string;
+  result: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+  executedAt: string | null;
+};
+
+// An action as /actions renders it: what the proposal is about, and through which
+// transport it would be executed.
+export type ActionRow = Action & {
+  account: {
+    id: string;
+    name: string;
+    email: string | null;
+    kind: string;
+    status: string;
+    projectId: string;
+  };
+  project: { id: string; name: string; sendVia: string };
+};
+
 // Resend `last_event` values that mean the message did not reach a person, or reached one
 // who objected. Rendered loud in the timeline; everything else is rendered quiet.
 export const DELIVERY_PROBLEMS = [

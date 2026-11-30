@@ -78,6 +78,44 @@ model Account {
   updatedAt     DateTime @updatedAt
   statusEvents  StatusEvent[]
   interactions  Interaction[]
+  actions       Action[]
+}
+
+// The agent's proposals, and the record of what the operator decided about each
+// (docs/ROADMAP.md D24, docs/SYSTEM-OF-ACTION.md).
+//
+// The agent never acts: lib/agent-plan.ts writes rows here with status "proposed", the
+// operator approves or rejects them at /actions, and an approved action is executed by the
+// browser through the SAME routes a human click uses (resend/send, gmail/draft, accounts
+// PATCH) — so every compliance gate applies and nothing here can bypass one.
+//
+// At most one open (proposed or approved) action per account; a new plan run keeps an
+// unchanged proposal, supersedes a stale one, and never stacks a second. Allowed values
+// live in lib/types.ts as ACTION_TYPES and ACTION_STATUSES, free text like every other
+// vocabulary here.
+model Action {
+  id         String    @id @default(cuid())
+  accountId  String
+  account    Account   @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  type       String // send_email | follow_up | set_status
+  // JSON. {subject, body, inReplyTo?} for email, {status} for set_status. Holds the
+  // operator's edited version once approved, which is what was actually sent.
+  payload    String
+  // One deterministic line from the rule that produced it, shown beside the proposal.
+  rationale  String
+  // Which rule, e.g. "customer.follow_up.1". A rejected rule is not proposed again for the
+  // same account, and acceptance rate per rule is what would justify ever automating one.
+  rule       String
+  status     String    @default("proposed") // proposed | approved | rejected | executed | failed | superseded
+  proposedBy String    @default("rules") // rules | llm | claude-session
+  // What the executing route answered: an error, a refusal, a draft link. JSON or text.
+  result     String?
+  createdAt  DateTime  @default(now())
+  decidedAt  DateTime?
+  executedAt DateTime?
+
+  @@index([accountId, status])
+  @@index([status, createdAt])
 }
 
 // Append-only log of Account.status transitions. Account.status is overwritten in
